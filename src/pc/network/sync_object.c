@@ -125,6 +125,19 @@ void sync_object_forget_last_reliable_packet(u32 syncId) {
     so->lastReliablePacket.error = true;
 }
 
+// MurmurHash3 finalizer
+u16 sync_object_get_random_seed(u32 syncId) {
+    u32 h = syncId ^ gNetworkAreaRandomSeed;
+
+    h ^= h >> 16;
+    h *= 0x85ebca6b;
+    h ^= h >> 13;
+    h *= 0xc2b2ae35;
+    h ^= h >> 16;
+
+    return (u16)h;
+}
+
 struct SyncObject* sync_object_init(struct Object *o, float maxSyncDistance) {
     if (!o) { return NULL; }
 
@@ -178,10 +191,12 @@ struct SyncObject* sync_object_init(struct Object *o, float maxSyncDistance) {
     so->on_forget = NULL;
     so->syncDeathEvent = true;
     so->ctx = 0;
+
     if (!hadSyncId) {
         so->extendedModelId = 0xFFFF;
+        so->randomSeed = sync_object_get_random_seed(o->oSyncID);
     }
-    so->randomSeed = (u16)(o->oSyncID * 7951);
+
     memset(so->extraFields, 0, sizeof(so->extraFields));
     memset(so->extraFieldsSizeBytes, 0, sizeof(so->extraFieldsSizeBytes));
 
@@ -294,6 +309,11 @@ bool sync_object_should_own(u32 syncId) {
     struct SyncObject* so = sync_object_get(syncId);
     if (!so) { return false; }
 
+    // don't own objects while area sync is invalid
+    if (gNetworkPlayerLocal == NULL || !gNetworkPlayerLocal->currAreaSyncValid) {
+        return false;
+    }
+
     // always own objects in credit sequence
     if (gCurrActStarNum == 99) { return true; }
 
@@ -320,9 +340,20 @@ bool sync_object_should_own(u32 syncId) {
     if (so->o->oHeldState == HELD_HELD && so->o->heldByPlayerIndex == 0) { return true; }
 
     // check distance
-    for (s32 i = 0; i < MAX_PLAYERS; i++) {
-        if (i != 0 && !is_player_in_local_area(&gMarioStates[i])) { continue; }
-        if (player_distance(&gMarioStates[0], so->o) > player_distance(&gMarioStates[i], so->o)) { return false; }
+
+    s32 selfDistance = (s32)player_distance(&gMarioStates[0], so->o);
+
+    for (s32 i = 1; i < MAX_PLAYERS; i++) {
+        if (!is_player_in_local_area(&gMarioStates[i])) { continue; }
+
+        s32 otherDistance = (s32)player_distance(&gMarioStates[i], so->o);
+
+        if (selfDistance == otherDistance) {
+            // fallback to lowest global if distances are equivalent
+            if (network_global_index_from_local(i) < gNetworkPlayerLocal->globalIndex) { return false; }
+        } else if (otherDistance < selfDistance) {
+            return false;
+        }
     }
 
     if (so->o->oHeldState == HELD_HELD && so->o->heldByPlayerIndex != 0) { return false; }
@@ -386,6 +417,7 @@ bool sync_object_set_id(struct Object* o) {
     if (!so) {
         so = calloc(1, sizeof(struct SyncObject));
         so->extendedModelId = 0xFFFF;
+        so->randomSeed = sync_object_get_random_seed(syncId);
         hmap_put(sSoMap, syncId, so);
         //LOG_INFO("Allocated sync object @ %u, size %ld", syncId, (long int)hmap_len(sSoMap));
     } else if (so->o != o) {
