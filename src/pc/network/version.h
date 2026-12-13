@@ -1,7 +1,7 @@
 #ifndef VERSION_H
 #define VERSION_H
 
-#define SM64COOPDX_VERSION "v1.6 Moi64 (test)"
+#define SM64COOPDX_VERSION "v1.6 Moi64 (Dec 12 2026)"
 
 // internal version
 #define VERSION_TEXT "v"
