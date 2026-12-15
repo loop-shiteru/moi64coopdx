@@ -11,7 +11,7 @@
 
 #include "pc/platform.h"
 #include "pc/fs/fs.h"
-#include "pc/lua/utils/smlua_audio_utils.h"
+#include "data/dynos.c.h"
 #include "pc/lua/smlua_hooks.h"
 
 #define ALIGN16(val) (((val) + 0xF) & ~0xF)
@@ -1485,6 +1485,7 @@ u8 get_missing_bank(u32 seqId, s32 *nonNullCount, s32 *nullCount) {
 s32 gOverrideBank = -1;
 
 void set_sound_bank_override(s32 bank) {
+    if (bank >= 64) { return; }
     gOverrideBank = bank;
 }
 
@@ -1588,7 +1589,7 @@ void load_sequence_internal(u32 player, u32 seqId, s32 loadAsync) {
     // do custom music override
     {
         s32 bankId = 0;
-        if (smlua_audio_utils_override(seqId, &bankId, &sequenceData)) {
+        if (dynos_audio_override(seqId, &bankId, &sequenceData)) {
             sequence_player_disable(seqPlayer);
             seqPlayer->defaultBank[0] = bankId;
 
@@ -1800,19 +1801,19 @@ void func_802f41e4(s32 audioResetStatus) {
 
 #if defined(VERSION_SH)
 u8 gShindouSoundBanksHeader[] = {
-#include "sound/ctl_header.inc.c"
+#embed "sound/ctl_header"
 };
 
 u8 gBankSetsData[] = {
-#include "sound/bank_sets.inc.c"
+#embed "sound/bank_sets"
 };
 
 u8 gShindouSampleBanksHeader[] = {
-#include "sound/tbl_header.inc.c"
+#embed "sound/tbl_header"
 };
 
 u8 gShindouSequencesHeader[] = {
-#include "sound/sequences_header.inc.c"
+#embed "sound/sequences_header"
 };
 #endif
 

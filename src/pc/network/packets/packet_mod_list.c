@@ -25,6 +25,7 @@ void network_send_mod_list_request(void) {
 
     network_send_to(PACKET_DESTINATION_SERVER, &p);
     LOG_INFO("sending mod list request");
+    snprintf(gDownloadStatus, DOWNLOAD_STATUS_LENGTH, "Starting");
     gAllowOrderedPacketClear = 0;
 }
 
@@ -146,7 +147,7 @@ void network_receive_mod_list(struct Packet* p) {
         network_shutdown(true, false, false, false);
         LOG_ERROR("version mismatch");
         char mismatchMessage[256] = { 0 };
-        snprintf(mismatchMessage, 256, "\\#ffa0a0\\Error:\\#dcdcdc\\ Version mismatch.\n\nYour version: \\#a0a0ff\\%s\\#dcdcdc\\\nTheir version: \\#a0a0ff\\%s\\#dcdcdc\\\n\nSomeone is out of date!\n", version, remoteVersion);
+        snprintf(mismatchMessage, 256, "\\#ffa0a0\\Error:\\#\\ Version mismatch.\n\nYour version: \\#a0a0ff\\%s\\#\\\nTheir version: \\#a0a0ff\\%s\\#\\\n\nSomeone is out of date!\n", version, remoteVersion);
         djui_panel_join_message_error(mismatchMessage);
         return;
     }
@@ -159,6 +160,7 @@ void network_receive_mod_list(struct Packet* p) {
     }
 
     LOG_INFO("received mod list (%u):", gRemoteMods.entryCount);
+    snprintf(gDownloadStatus, DOWNLOAD_STATUS_LENGTH, "Fetching mod information");
 }
 
 void network_receive_mod_list_entry(struct Packet* p) {
@@ -217,10 +219,23 @@ void network_receive_mod_list_entry(struct Packet* p) {
         packet_read(p, 0, 0);
     }
 
-    // get other fields
+    // get relative path length
     u16 relativePathLength = 0;
     packet_read(p, &relativePathLength, sizeof(u16));
+    if (relativePathLength == 0 || relativePathLength >= SYS_MAX_PATH) {
+        LOG_ERROR("Relative path length is invalid!");
+        return;
+    }
+
+    // get relative path
     packet_read(p, mod->relativePath, relativePathLength * sizeof(u8));
+    if (path_has_traversal(mod->relativePath)) {
+        LOG_ERROR("Received an invalid relative path!");
+        mod->relativePath[0] = '\0'; // clear relative path so it isn't incorrectly used elsewhere
+        return;
+    }
+
+    // get other fields
     packet_read(p, &mod->size, sizeof(u64));
     packet_read(p, &mod->isDirectory, sizeof(u8));
     packet_read(p, &mod->pausable, sizeof(u8));
@@ -294,9 +309,23 @@ void network_receive_mod_list_file(struct Packet* p) {
         return;
     }
 
+    // read relative path len
     u16 relativePathLength = 0;
     packet_read(p, &relativePathLength, sizeof(u16));
+    if (relativePathLength == 0 || relativePathLength >= SYS_MAX_PATH) {
+        LOG_ERROR("Relative path length is invalid!");
+        return;
+    }
+
+    // read relative path
     packet_read(p, file->relativePath, relativePathLength * sizeof(u8));
+    if (path_has_traversal(file->relativePath)) {
+        LOG_ERROR("Received an invalid relative path!");
+        file->relativePath[0] = '\0';
+        return;
+    }
+
+    // read other fields
     packet_read(p, &file->size, sizeof(u64));
     packet_read(p, &file->dataHash, sizeof(u8) * 16);
     file->fp = NULL;

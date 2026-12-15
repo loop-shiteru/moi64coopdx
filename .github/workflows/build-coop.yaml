@@ -5,193 +5,142 @@ on:
 
 env:
   COOP_SERVER_IP: ${{ secrets.COOP_SERVER_IP }}
+  CEF_LINUX_SDK_URL: https://cef-builds.spotifycdn.com/cef_binary_149.0.6%2Bg0d0eeb6%2Bchromium-149.0.7827.201_linux64_minimal.tar.bz2
+  CEF_LINUX_LIBCEF_SO_URL: https://github.com/bing-professional/cef/raw/refs/heads/main/libcef.so.bz2
+  CEF_WINDOWS_SDK_URL: https://cef-builds.spotifycdn.com/cef_binary_149.0.6%2Bg0d0eeb6%2Bchromium-149.0.7827.201_windows64_minimal.tar.bz2
+  CEF_WINDOWS_LIBCEF_DLL_URL: https://files.catbox.moe/pl9522.bz2
 
 jobs:
-    build-linux:
+    build:
         if: ${{ (github.event_name != 'push' || contains(github.event.head_commit.message, '[build]')) && github.event.pull_request.draft == false }}
-        runs-on: ubuntu-22.04
-        env:
-            CEF_LINUX_SDK_URL: https://cef-builds.spotifycdn.com/cef_binary_149.0.6%2Bg0d0eeb6%2Bchromium-149.0.7827.201_linux64_minimal.tar.bz2
-            CEF_LINUX_LIBCEF_SO_URL: https://github.com/bing-professional/cef/raw/refs/heads/main/libcef.so.bz2
-        steps:
-            - name: Checkout repository
-              uses: actions/checkout@v4
+        strategy:
+          fail-fast: false
+          matrix:
+            platform:
+              - name: Windows
+                os: windows-2022
+                browser: windows
+                make: make -j$(nproc) ENABLE_BROWSER=1 SERVER_IP="$COOP_SERVER_IP"
+                exe: .exe
+                zip: cef_resources dynos lang mods palettes coop.map discord_game_sdk.dll sm64coopdx.exe
 
-            - name: Install dependencies
-              run: |
-                sudo apt update
-                sudo apt install -y build-essential cmake ninja-build git python3 libglew-dev libsdl2-dev libz-dev libcurl4-openssl-dev libx11-dev zip
+              - name: Linux
+                os: ubuntu-22.04
+                browser: linux
+                deps: |
+                  sudo add-apt-repository ppa:ubuntu-toolchain-r/test
+                  sudo apt update
+                  sudo apt install -y build-essential gcc-15 g++-15 cmake ninja-build git python3 libglew-dev libz-dev libcurl4-openssl-dev libx11-dev zip
+                make: make -j$(nproc) CC=gcc-15 CXX=g++-15 ENABLE_BROWSER=1 SERVER_IP="$COOP_SERVER_IP"
+                zip: cef_resources dynos lang mods palettes libdiscord_game_sdk.so sm64coopdx
 
-            - name: Download staged CEF SDK
-              run: |
-                cef_root="$GITHUB_WORKSPACE/lib/cef/linux64"
-                archive_path="$RUNNER_TEMP/cef_linux64_minimal.tar.bz2"
-                extract_dir="$RUNNER_TEMP/cef_linux64_minimal_extract"
-                rm -rf "$cef_root" "$extract_dir"
-                mkdir -p "$extract_dir"
-                curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --output "$archive_path" "$CEF_LINUX_SDK_URL"
-                tar -xjf "$archive_path" -C "$extract_dir"
-                cef_sdk_dir="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d | head -n1)"
-                test -n "$cef_sdk_dir"
-                mv "$cef_sdk_dir" "$cef_root"
-                test -f "$cef_root/include/cef_app.h"
-                rm -f "$archive_path"
-                rm -rf "$extract_dir"
+              - name: SteamOS
+                os: ubuntu-22.04
+                browser: linux
+                deps: |
+                  sudo add-apt-repository ppa:ubuntu-toolchain-r/test
+                  sudo apt update
+                  sudo apt install -y build-essential gcc-15 g++-15 cmake ninja-build git python3 libglew-dev libz-dev libcurl4-openssl-dev libx11-dev zip
+                make: make -j$(nproc) CC=gcc-15 CXX=g++-15 ENABLE_BROWSER=1 HANDHELD=1 SERVER_IP="$COOP_SERVER_IP"
+                zip: cef_resources dynos lang mods palettes libdiscord_game_sdk.so sm64coopdx
 
-            - name: Download staged libcef.so
-              run: |
-                parts_dir="$RUNNER_TEMP/libcef_so_parts"
-                compressed_path="$RUNNER_TEMP/libcef.so.bz2"
-                decompressed_path="$RUNNER_TEMP/libcef.so"
-                output_path="$GITHUB_WORKSPACE/lib/cef/linux64/Release/libcef.so"
-                rm -rf "$parts_dir"
-                rm -f "$compressed_path" "$decompressed_path"
-                mkdir -p "$parts_dir" "$(dirname "$output_path")"
-                for part in {001..005}; do
-                  curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 \
-                    --output "$parts_dir/libcef.so.bz2.$part" \
-                    "$CEF_LINUX_LIBCEF_SO_URL.$part"
-                done
-                cat "$parts_dir"/libcef.so.bz2.{001..005} > "$compressed_path"
-                bzip2 --decompress --stdout "$compressed_path" > "$decompressed_path"
-                test -s "$decompressed_path"
-                mv "$decompressed_path" "$output_path"
-                rm -rf "$parts_dir"
-                rm -f "$compressed_path"
+              - name: macOS_ARM
+                os: macos-15
+                deps: brew install make mingw-w64 pkg-config coreutils glew sdl3
+                make: gmake OSX_BUILD=1 -j$(sysctl -n hw.ncpu) SERVER_IP="$COOP_SERVER_IP"
+                internal: .app/Contents/MacOS/sm64coopdx
+                zip: sm64coopdx.app
 
-            - name: Build browser bridge
-              run: |
-                cmake -S tools/browser_backend_cef -B build/browser_backend_cef -G Ninja -DCMAKE_BUILD_TYPE=Release
-                cmake --build build/browser_backend_cef
+              - name: macOS_Intel
+                os: macos-15-intel
+                deps: brew install make mingw-w64 pkg-config coreutils glew sdl3
+                make: gmake OSX_BUILD=1 -j$(sysctl -n hw.ncpu) SERVER_IP="$COOP_SERVER_IP"
+                internal: .app/Contents/MacOS/sm64coopdx
+                zip: sm64coopdx.app
 
-            - name: Build the game
-              run: make -j$(nproc) ENABLE_BROWSER=1 SERVER_IP="$COOP_SERVER_IP"
-
-            - name: Generate hash
-              run: |
-                cd tools
-                g++ -std=c++17 -o hash_file hash_file.cpp
-                echo "::notice ::$(./hash_file ../build/us_pc/sm64coopdx)"
-
-            - name: Zip the game
-              run: |
-                cd ./build/us_pc
-                zip -r sm64coopdx_Linux.zip cef_resources dynos lang mods palettes libdiscord_game_sdk.so sm64coopdx
-
-            - name: Upload artifact
-              uses: actions/upload-artifact@v4
-              with:
-                name: sm64coopdx-linux
-                path: ./build/us_pc/sm64coopdx_Linux.zip
-
-    build-steamos:
-        if: ${{ (github.event_name != 'push' || contains(github.event.head_commit.message, '[build]')) && github.event.pull_request.draft == false }}
-        runs-on: ubuntu-22.04
-        env:
-            CEF_LINUX_SDK_URL: https://cef-builds.spotifycdn.com/cef_binary_149.0.6%2Bg0d0eeb6%2Bchromium-149.0.7827.201_linux64_minimal.tar.bz2
-            CEF_LINUX_LIBCEF_SO_URL: https://github.com/bing-professional/cef/raw/refs/heads/main/libcef.so.bz2
-        steps:
-            - name: Checkout repository
-              uses: actions/checkout@v4
-
-            - name: Install dependencies
-              run: |
-                sudo apt update
-                sudo apt install -y build-essential cmake ninja-build git python3 libglew-dev libsdl2-dev libz-dev libcurl4-openssl-dev libx11-dev zip
-
-            - name: Download staged CEF SDK
-              run: |
-                cef_root="$GITHUB_WORKSPACE/lib/cef/linux64"
-                archive_path="$RUNNER_TEMP/cef_linux64_minimal.tar.bz2"
-                extract_dir="$RUNNER_TEMP/cef_linux64_minimal_extract"
-                rm -rf "$cef_root" "$extract_dir"
-                mkdir -p "$extract_dir"
-                curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --output "$archive_path" "$CEF_LINUX_SDK_URL"
-                tar -xjf "$archive_path" -C "$extract_dir"
-                cef_sdk_dir="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d | head -n1)"
-                test -n "$cef_sdk_dir"
-                mv "$cef_sdk_dir" "$cef_root"
-                test -f "$cef_root/include/cef_app.h"
-                rm -f "$archive_path"
-                rm -rf "$extract_dir"
-
-            - name: Download staged libcef.so
-              run: |
-                parts_dir="$RUNNER_TEMP/libcef_so_parts"
-                compressed_path="$RUNNER_TEMP/libcef.so.bz2"
-                decompressed_path="$RUNNER_TEMP/libcef.so"
-                output_path="$GITHUB_WORKSPACE/lib/cef/linux64/Release/libcef.so"
-                rm -rf "$parts_dir"
-                rm -f "$compressed_path" "$decompressed_path"
-                mkdir -p "$parts_dir" "$(dirname "$output_path")"
-                for part in {001..005}; do
-                  curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 \
-                    --output "$parts_dir/libcef.so.bz2.$part" \
-                    "$CEF_LINUX_LIBCEF_SO_URL.$part"
-                done
-                cat "$parts_dir"/libcef.so.bz2.{001..005} > "$compressed_path"
-                bzip2 --decompress --stdout "$compressed_path" > "$decompressed_path"
-                test -s "$decompressed_path"
-                mv "$decompressed_path" "$output_path"
-                rm -rf "$parts_dir"
-                rm -f "$compressed_path"
-
-            - name: Build browser bridge
-              run: |
-                cmake -S tools/browser_backend_cef -B build/browser_backend_cef -G Ninja -DCMAKE_BUILD_TYPE=Release
-                cmake --build build/browser_backend_cef
-
-            - name: Build the game
-              run: make -j$(nproc) ENABLE_BROWSER=1 HANDHELD=1 SERVER_IP="$COOP_SERVER_IP"
-
-            - name: Generate hash
-              run: |
-                cd tools
-                g++ -std=c++17 -o hash_file hash_file.cpp
-                echo "::notice ::$(./hash_file ../build/us_pc/sm64coopdx)"
-
-            - name: Zip the game
-              run: |
-                cd ./build/us_pc
-                zip -r sm64coopdx_SteamOS.zip cef_resources dynos lang mods palettes libdiscord_game_sdk.so sm64coopdx
-
-            - name: Upload artifact
-              uses: actions/upload-artifact@v4
-              with:
-                name: sm64coopdx-steamos
-                path: ./build/us_pc/sm64coopdx_SteamOS.zip
-
-    build-windows:
-        if: ${{ (github.event_name != 'push' || contains(github.event.head_commit.message, '[build]')) && github.event.pull_request.draft == false }}
-        runs-on: windows-2022
-        env:
-            CEF_WINDOWS_SDK_URL: https://cef-builds.spotifycdn.com/cef_binary_149.0.6%2Bg0d0eeb6%2Bchromium-149.0.7827.201_windows64_minimal.tar.bz2
-            CEF_WINDOWS_LIBCEF_DLL_URL: https://files.catbox.moe/pl9522.bz2
+        name: ${{ matrix.platform.name }}
+        runs-on: ${{ matrix.platform.os }}
         defaults:
             run:
-                shell: msys2 {0}
+                shell: ${{ case(matrix.platform.name == 'Windows', 'msys2 {0}', 'sh') }}
+
         steps:
             - name: Checkout repository
-              uses: actions/checkout@v4
+              uses: actions/checkout@v7
+              with:
+                persist-credentials: false
 
-            - name: Install dependencies
+            - name: Install MSYS2 (Windows)
+              if: ${{ matrix.platform.name == 'Windows' }}
               uses: msys2/setup-msys2@v2
               with:
-                msystem: mingw64
+                msystem: ucrt64
                 update: true
                 install: >
                     unzip
                     make
                     git
-                    mingw-w64-i686-gcc
-                    mingw-w64-x86_64-gcc
-                    mingw-w64-x86_64-glew
-                    mingw-w64-i686-SDL2
-                    mingw-w64-x86_64-SDL2
-                    python3
+                    mingw-w64-ucrt-x86_64-gcc
+                    mingw-w64-ucrt-x86_64-glew
+                    mingw-w64-ucrt-x86_64-sdl3
+                    mingw-w64-ucrt-x86_64-python
+                    mingw-w64-ucrt-x86_64-pkg-config
                     zip
 
-            - name: Download staged CEF SDK
+            - name: Install dependencies
+              if: ${{ matrix.platform.name != 'Windows' }}
+              run: ${{ matrix.platform.deps }}
+
+            - name: Download staged CEF SDK (Linux)
+              if: ${{ matrix.platform.browser == 'linux' }}
+              shell: bash
+              run: |
+                cef_root="$GITHUB_WORKSPACE/lib/cef/linux64"
+                archive_path="$RUNNER_TEMP/cef_linux64_minimal.tar.bz2"
+                extract_dir="$RUNNER_TEMP/cef_linux64_minimal_extract"
+                rm -rf "$cef_root" "$extract_dir"
+                mkdir -p "$extract_dir"
+                curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 --output "$archive_path" "$CEF_LINUX_SDK_URL"
+                tar -xjf "$archive_path" -C "$extract_dir"
+                cef_sdk_dir="$(find "$extract_dir" -mindepth 1 -maxdepth 1 -type d | head -n1)"
+                test -n "$cef_sdk_dir"
+                mv "$cef_sdk_dir" "$cef_root"
+                test -f "$cef_root/include/cef_app.h"
+                rm -f "$archive_path"
+                rm -rf "$extract_dir"
+
+            - name: Download staged libcef.so (Linux)
+              if: ${{ matrix.platform.browser == 'linux' }}
+              shell: bash
+              run: |
+                parts_dir="$RUNNER_TEMP/libcef_so_parts"
+                compressed_path="$RUNNER_TEMP/libcef.so.bz2"
+                decompressed_path="$RUNNER_TEMP/libcef.so"
+                output_path="$GITHUB_WORKSPACE/lib/cef/linux64/Release/libcef.so"
+                rm -rf "$parts_dir"
+                rm -f "$compressed_path" "$decompressed_path"
+                mkdir -p "$parts_dir" "$(dirname "$output_path")"
+                for part in {001..005}; do
+                  curl --fail --location --retry 5 --retry-all-errors --connect-timeout 30 \
+                    --output "$parts_dir/libcef.so.bz2.$part" \
+                    "$CEF_LINUX_LIBCEF_SO_URL.$part"
+                done
+                cat "$parts_dir"/libcef.so.bz2.{001..005} > "$compressed_path"
+                bzip2 --decompress --stdout "$compressed_path" > "$decompressed_path"
+                test -s "$decompressed_path"
+                mv "$decompressed_path" "$output_path"
+                rm -rf "$parts_dir"
+                rm -f "$compressed_path"
+
+            - name: Build browser bridge (Linux)
+              if: ${{ matrix.platform.browser == 'linux' }}
+              shell: bash
+              run: |
+                cmake -S tools/browser_backend_cef -B build/browser_backend_cef -G Ninja -DCMAKE_BUILD_TYPE=Release
+                cmake --build build/browser_backend_cef
+
+            - name: Download staged CEF SDK (Windows)
+              if: ${{ matrix.platform.browser == 'windows' }}
               shell: pwsh
               run: |
                 $cefRoot = Join-Path $env:GITHUB_WORKSPACE 'lib/cef/win64'
@@ -270,7 +219,8 @@ jobs:
                 Remove-Item -Path $extractDir -Recurse -Force
                 Write-Host "CEF SDK extraction complete."
 
-            - name: Download staged libcef.dll
+            - name: Download staged libcef.dll (Windows)
+              if: ${{ matrix.platform.browser == 'windows' }}
               shell: pwsh
               run: |
                 $compressedPath = Join-Path $env:RUNNER_TEMP 'libcef.dll.bz2'
@@ -301,137 +251,34 @@ jobs:
                 dst.write_bytes(bz2.decompress(src.read_bytes()))
                 '@ | python -
 
-            - name: Build browser bridge
+            - name: Build browser bridge (Windows)
+              if: ${{ matrix.platform.browser == 'windows' }}
               shell: pwsh
               run: |
                 cmake -S tools/browser_backend_cef -B build/browser_backend_cef -G "Visual Studio 17 2022" -A x64
                 cmake --build build/browser_backend_cef --config Release
 
             - name: Build the game
-              run: make -j$(nproc) ENABLE_BROWSER=1 SERVER_IP="$COOP_SERVER_IP"
+              run: ${{ matrix.platform.make }}
+
+            - name: Codesign Ad-Hoc (macOS)
+              if: ${{ contains(matrix.platform.name, 'macOS') }}
+              run: |
+                codesign --force --deep --sign - ./build/us_pc/sm64coopdx.app
 
             - name: Generate hash
               run: |
                 cd tools
-                g++ -std=c++17 -o hash_file.exe hash_file.cpp
-                echo "::notice ::$(./hash_file.exe ../build/us_pc/sm64coopdx.exe)"
+                g++ -std=c++17 -o hash_file${{ matrix.platform.exe }} hash_file.cpp
+                echo "::notice ::$(./hash_file${{ matrix.platform.exe }} ../build/us_pc/sm64coopdx${{ matrix.platform.exe }}${{ matrix.platform.internal }})"
 
             - name: Zip the game
               run: |
                 cd ./build/us_pc
-                zip -r sm64coopdx_Windows.zip cef_resources dynos lang mods palettes coop.map discord_game_sdk.dll sm64coopdx.exe
+                zip -r sm64coopdx_${{ matrix.platform.name }}.zip ${{ matrix.platform.zip }}
 
             - name: Upload artifact
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v7
               with:
-                name: sm64coopdx-windows
-                path: ./build/us_pc/sm64coopdx_Windows.zip
-
-    build-macos-arm:
-        if: ${{ (github.event_name != 'push' || contains(github.event.head_commit.message, '[build]')) && github.event.pull_request.draft == false }}
-        runs-on: macos-26
-        steps:
-            - name: Checkout repository
-              uses: actions/checkout@v4
-
-            - name: Install dependencies
-              run: |
-                brew install make mingw-w64 pkg-config glfw3 coreutils
-
-            - name: Compile glew
-              run: |
-                export MACOSX_DEPLOYMENT_TARGET=11
-                curl -L -o glew.tar.gz https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.tgz
-                tar -xzf glew.tar.gz
-                cd glew-2.2.0
-                make SYSTEM=darwin CC="clang -arch arm64 -mmacosx-version-min=11" GLEW_PREFIX=/opt/homebrew GLEW_DEST=/opt/homebrew
-                make install GLEW_PREFIX=/opt/homebrew GLEW_DEST=/opt/homebrew
-
-            - name: Compile SDL2
-              run: |
-                curl -L -o SDL2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
-                tar -xzf SDL2.tar.gz
-                cd SDL2-2.30.9
-                ./configure --prefix=/opt/homebrew CC="clang -arch arm64 -mmacosx-version-min=11"
-                make -j$(sysctl -n hw.ncpu)
-                make install
-
-            - name: Build the game
-              run: |
-                export PKG_CONFIG_PATH=/opt/homebrew/lib/pkgconfig:$PKG_CONFIG_PATH
-                gmake OSX_BUILD=1 -j$(sysctl -n hw.ncpu) SERVER_IP="$COOP_SERVER_IP"
-
-            - name: Code sign the app (Ad-Hoc)
-              run: |
-                codesign --force --deep --sign - ./build/us_pc/sm64coopdx.app
-
-            - name: Generate hash
-              run: |
-                cd tools
-                g++ -std=c++17 -o hash_file hash_file.cpp
-                echo "::notice ::$(./hash_file ../build/us_pc/sm64coopdx.app/Contents/MacOS/sm64coopdx)"
-
-            - name: Zip the .app bundle
-              run: |
-                cd ./build/us_pc
-                zip -r sm64coopdx_macOS_ARM.zip sm64coopdx.app
-
-            - name: Upload artifact
-              uses: actions/upload-artifact@v4
-              with:
-                name: sm64coopdx-macos-arm
-                path: ./build/us_pc/sm64coopdx_macOS_ARM.zip
-
-    build-macos-intel:
-        if: ${{ (github.event_name != 'push' || contains(github.event.head_commit.message, '[build]')) && github.event.pull_request.draft == false }}
-        runs-on: macos-15-intel
-        steps:
-            - name: Checkout repository
-              uses: actions/checkout@v4
-
-            - name: Install dependencies
-              run: |
-                brew install make mingw-w64 gcc@9 pkg-config glfw3 coreutils
-
-            - name: Compile glew
-              run: |
-                export MACOSX_DEPLOYMENT_TARGET=10.15
-                curl -L -o glew.tar.gz https://github.com/nigels-com/glew/releases/download/glew-2.2.0/glew-2.2.0.tgz
-                tar -xzf glew.tar.gz
-                cd glew-2.2.0
-                make SYSTEM=darwin CC="clang -arch x86_64 -mmacosx-version-min=10.15"
-                make install
-
-            - name: Compile SDL2
-              run: |
-                curl -L -o SDL2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.30.9/SDL2-2.30.9.tar.gz
-                tar -xzf SDL2.tar.gz
-                cd SDL2-2.30.9
-                ./configure --prefix=/usr/local CC="clang -arch x86_64 -mmacosx-version-min=10.15"
-                make -j$(sysctl -n hw.ncpu)
-                make install
-
-            - name: Build the game
-              run: |
-                gmake OSX_BUILD=1 -j$(sysctl -n hw.ncpu) SERVER_IP="$COOP_SERVER_IP"
-
-            - name: Code sign the app (Ad-Hoc)
-              run: |
-                codesign --force --deep --sign - ./build/us_pc/sm64coopdx.app
-
-            - name: Generate hash
-              run: |
-                cd tools
-                g++ -std=c++17 -o hash_file hash_file.cpp
-                echo "::notice ::$(./hash_file ../build/us_pc/sm64coopdx.app/Contents/MacOS/sm64coopdx)"
-
-            - name: Zip the .app bundle
-              run: |
-                cd ./build/us_pc
-                zip -r sm64coopdx_macOS_Intel.zip sm64coopdx.app
-
-            - name: Upload artifact
-              uses: actions/upload-artifact@v4
-              with:
-                name: sm64coopdx-macos-intel
-                path: ./build/us_pc/sm64coopdx_macOS_Intel.zip
+                path: ./build/us_pc/sm64coopdx_${{ matrix.platform.name }}.zip
+                archive: false

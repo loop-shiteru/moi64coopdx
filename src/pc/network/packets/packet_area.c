@@ -49,6 +49,7 @@ void network_send_area(struct NetworkPlayer* toNp) {
 
         // area variables
         packet_write(&p, &gNetworkAreaTimer, sizeof(u32));
+        packet_write(&p, &gNetworkAreaRandomSeed, sizeof(u32));
         packet_write(&p, gEnvironmentLevels, sizeof(s32));
 
         // level control timer
@@ -93,20 +94,27 @@ void network_send_area(struct NetworkPlayer* toNp) {
         // send area packet
         network_send_to(toNp->localIndex, &p);
 
-        // send non-static objects
+        // send objects
         for (struct SyncObject* so = sync_object_get_first(); so != NULL; so = sync_object_get_next()) {
             if (so == NULL || so->o == NULL || so->o->oSyncID != so->id) { continue; }
             if (so->o->behavior == smlua_override_behavior(bhvRespawner)) { continue; }
-            if (so->id < SYNC_ID_BLOCK_SIZE) { continue; }
-            struct Object* spawn_objects[] = { so->o };
 
-            // TODO: move find model to a utility file/function
-            // find model
-            u32 model = dynos_model_get_id_from_graph_node(so->o->header.gfx.sharedChild);
+            // static objects have deterministic sync ids based on spawn order,
+            // so we send an update packet rather than a spawn packet
+            if (so->id < SYNC_ID_BLOCK_SIZE) {
+                network_send_object_reliability_to(toNp->localIndex, so->o, true);
 
-            u32 models[] = { model };
-            network_send_spawn_objects_to(toNp->localIndex, spawn_objects, models, 1);
-            LOG_INFO("tx non-static");
+                LOG_INFO("tx static");
+            } else {
+                struct Object* spawn_objects[] = { so->o };
+
+                // find model
+                u32 model = dynos_model_get_id_from_graph_node(so->o->header.gfx.sharedChild);
+
+                u32 models[] = { model };
+                network_send_spawn_objects_to(toNp->localIndex, spawn_objects, models, 1);
+                LOG_INFO("tx non-static");
+            }
         }
 
         // send last reliable ent packet
@@ -151,6 +159,7 @@ void network_receive_area(struct Packet* p) {
 
     // read area variables
     packet_read(p, &gNetworkAreaTimer, sizeof(u32));
+    packet_read(p, &gNetworkAreaRandomSeed, sizeof(u32));
     gNetworkAreaTimerClock = clock_elapsed_ticks() - gNetworkAreaTimer;
     packet_read(p, gEnvironmentLevels, sizeof(s32));
     if (gCurrLevelNum == LEVEL_WDW && gEnvironmentRegions != NULL && gEnvironmentRegionsLength > 6) {
@@ -174,6 +183,10 @@ void network_receive_area(struct Packet* p) {
     // read removed sync ids
     area_remove_sync_ids_clear();
     packet_read(p, &sRemoveSyncIdsIndex, sizeof(u32));
+    if (sRemoveSyncIdsIndex >= SYNC_ID_BLOCK_SIZE) {
+        LOG_ERROR("rx area: invalid number of sync ids to remove: %u", sRemoveSyncIdsIndex);
+        sRemoveSyncIdsIndex = SYNC_ID_BLOCK_SIZE - 1;
+    }
     for (u32 i = 0; i < sRemoveSyncIdsIndex; i++) {
         packet_read(p, &sRemoveSyncIds[i], sizeof(u32));
         struct SyncObject* so = sync_object_get(sRemoveSyncIds[i]);

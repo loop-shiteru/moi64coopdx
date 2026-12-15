@@ -21,7 +21,7 @@ extern struct MarioState gMarioStates[];
 #define SYNC_DISTANCE_ONLY_DEATH -1.0f
 #define SYNC_DISTANCE_ONLY_EVENTS -2.0f
 #define SYNC_DISTANCE_INFINITE 0
-#define PACKET_LENGTH 12000
+#define PACKET_LENGTH 3000
 #define NETWORKTYPESTR (gNetworkType == NT_CLIENT                            \
                         ? "Client"                                           \
                         : (gNetworkType == NT_SERVER ? "Server" : " None ")) \
@@ -108,6 +108,7 @@ extern bool gNetworkAreaLoaded;
 extern bool gNetworkAreaSyncing;
 extern u32 gNetworkAreaTimer;
 extern u32 gNetworkAreaTimerClock;
+extern u32 gNetworkAreaRandomSeed;
 extern void* gNetworkServerAddr;
 extern struct ServerSettings gServerSettings;
 extern struct NametagsSettings gNametagsSettings;

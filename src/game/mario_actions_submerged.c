@@ -25,14 +25,8 @@
 #define MIN_SWIM_STRENGTH 160
 #define MIN_SWIM_SPEED 16.0f
 
-static s16 sWasAtSurface[MAX_PLAYERS] = { FALSE, FALSE, FALSE, FALSE,
-                                          FALSE, FALSE, FALSE, FALSE,
-                                          FALSE, FALSE, FALSE, FALSE,
-                                          FALSE, FALSE, FALSE, FALSE };
-static s16 sSwimStrength[MAX_PLAYERS] = { MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH,
-                                          MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH,
-                                          MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH,
-                                          MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH, MIN_SWIM_STRENGTH };
+static s16 sWasAtSurface[MAX_PLAYERS] = { 0 };
+static s16 sSwimStrength[MAX_PLAYERS] = { 0 };
 
 static s16 sWaterCurrentSpeeds[] = { 28, 12, 8, 4 };
 
@@ -227,7 +221,7 @@ u32 perform_water_step(struct MarioState *m) {
     return stepResult;
 }
 
-static BAD_RETURN(u32) update_water_pitch(struct MarioState *m) {
+static void update_water_pitch(struct MarioState *m) {
     if (!m) { return; }
     struct Object *marioObj = m->marioObj;
 
@@ -611,7 +605,7 @@ static s32 act_breaststroke(struct MarioState *m) {
     }
 
     if (m->actionTimer < 6 && m->playerIndex == 0) {
-        func_sh_8024CA04();
+        queue_rumble_submerged();
     }
 
     set_character_animation(m, CHAR_ANIM_SWIM_PART1);
@@ -1004,7 +998,7 @@ static s32 act_drowning(struct MarioState *m) {
                     if (!allowDeath) { return FALSE; }
 
                     if ((mario_can_bubble(m) && m->numLives > 0)) {
-                        mario_set_bubbled(m);
+                        mario_set_bubbled(m, false);
                     } else {
                         level_trigger_warp(m, WARP_OP_DEATH);
                     }
@@ -1039,7 +1033,7 @@ static s32 act_water_death(struct MarioState *m) {
             if (!allowDeath) { return FALSE; }
 
             if ((mario_can_bubble(m) && m->numLives > 0)) {
-                mario_set_bubbled(m);
+                mario_set_bubbled(m, false);
             } else {
                 level_trigger_warp(m, WARP_OP_DEATH);
             }
@@ -1165,7 +1159,7 @@ static s32 act_caught_in_whirlpool(struct MarioState *m) {
                 if (!allowDeath) { reset_rumble_timers(m); return FALSE; }
 
                 if ((mario_can_bubble(m) && m->numLives > 0)) {
-                    mario_set_bubbled(m);
+                    mario_set_bubbled(m, false);
                 } else {
                     level_trigger_warp(m, WARP_OP_DEATH);
                 }
@@ -1662,8 +1656,12 @@ Executes Mario's current submerged action by first checking common submerged can
 Dispatches to the appropriate action function, such as breaststroke, flutterkick, water punch, ect
 |descriptionEnd| */
 s32 mario_execute_submerged_action(struct MarioState *m) {
-    if (!m) { return FALSE; }
+    if (!m || m->playerIndex >= MAX_PLAYERS) { return FALSE; }
     s32 cancel;
+
+    if (sSwimStrength[m->playerIndex] == 0) {
+        sSwimStrength[m->playerIndex] = MIN_SWIM_STRENGTH;
+    }
 
     if (check_common_submerged_cancels(m)) {
         return TRUE;

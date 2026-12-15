@@ -4,6 +4,7 @@
 #include "game/mario_misc.h"
 #include "pc/djui/djui.h"
 #include "pc/debuglog.h"
+#include "pc/commands.h"
 #include "pc/utils/misc.h"
 #include "game/area.h"
 #include "game/level_info.h"
@@ -51,6 +52,7 @@ void network_player_init(void) {
 }
 
 void network_player_update_model(u8 localIndex) {
+    if (localIndex >= MAX_PLAYERS) { return; }
     struct MarioState* m = &gMarioStates[localIndex];
     if (m == NULL) { return; }
     struct NetworkPlayer* np = &gNetworkPlayers[localIndex];
@@ -256,6 +258,11 @@ void network_player_update(void) {
 
 extern bool gCurrentlyJoining;
 u8 network_player_connected(enum NetworkPlayerType type, u8 globalIndex, u8 modelIndex, const struct PlayerPalette* palette, const char* name, const char* discordId) {
+    if (globalIndex >= MAX_PLAYERS) {
+        LOG_ERROR("refusing player with invalid global index %u", globalIndex);
+        return UNKNOWN_LOCAL_INDEX;
+    }
+
     // translate globalIndex to localIndex
     u8 localIndex = globalIndex;
     if (gNetworkType == NT_SERVER) {
@@ -268,6 +275,15 @@ u8 network_player_connected(enum NetworkPlayerType type, u8 globalIndex, u8 mode
         localIndex = globalIndex + ((globalIndex < gNetworkPlayerLocal->globalIndex) ? 1 : 0);
     } else {
         assert(false);
+    }
+
+    if (localIndex >= MAX_PLAYERS) {
+        LOG_ERROR(
+            "refusing player with invalid local index %u from global index %u",
+            localIndex,
+            globalIndex
+        );
+        return UNKNOWN_LOCAL_INDEX;
     }
     struct NetworkPlayer *np = &gNetworkPlayers[localIndex];
 
@@ -396,6 +412,12 @@ u8 network_player_disconnected(u8 globalIndex) {
         np->currAreaSyncValid  = false;
         gNetworkSystem->clear_id(i);
         network_forget_all_reliable_from(i);
+        if (np->localIndex == gConfirmPlayerIndex) {
+            struct Command *confirmCommand = get_command("confirm");
+            if (confirmCommand) { confirmCommand->active = false; }
+            gConfirmPlayerIndex = 0;
+            gConfirmingCommandType = CCC_NONE;
+        }
 
         for (struct SyncObject* so = sync_object_get_first(); so != NULL; so = sync_object_get_next()) {
             so->rxEventId[i] = 0;
@@ -428,14 +450,14 @@ u8 network_player_disconnected(u8 globalIndex) {
 
 void construct_player_popup(struct NetworkPlayer* np, char* msg, const char* level) {
     char built[256] = { 0 };
-    snprintf(built, 256, "\\#dcdcdc\\");
+    snprintf(built, 256, "\\#\\");
 
     char player[128] = { 0 };
-    snprintf(player, 128, "%s%s\\#dcdcdc\\", network_get_player_text_color_string(np->localIndex), np->name);
+    snprintf(player, 128, "%s%s\\#\\", network_get_player_text_color_string(np->localIndex), np->name);
     if (level) {
-        djui_language_replace2(msg, &built[9], 256 - 9, '@', player, '#', (char*)level);
+        djui_language_replace2(msg, &built[3], 256 - 3, '@', player, '#', (char*)level);
     } else {
-        djui_language_replace(msg, &built[9], 256 - 9, '@', player);
+        djui_language_replace(msg, &built[3], 256 - 3, '@', player);
     }
     djui_popup_create(built, 1);
 }
@@ -504,6 +526,7 @@ void network_player_update_course_level(struct NetworkPlayer* np, s16 courseNum,
 }
 
 void network_player_shutdown(bool popup) {
+    network_reset_network_players_roster();
     gNetworkPlayerLocal = NULL;
     gNetworkPlayerServer = NULL;
     for (s32 i = 0; i < MAX_PLAYERS; i++) {

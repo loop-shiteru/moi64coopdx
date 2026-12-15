@@ -1,7 +1,9 @@
 #include <map>
+#include <unordered_map>
 #include <set>
 #include <string>
 #include <vector>
+#include <algorithm>
 #include "dynos.cpp.h"
 extern "C" {
 #include "pc/gfx/gfx.h"
@@ -44,7 +46,8 @@ static std::vector<std::pair<std::string, DataNode<TexData> *>> &DynosCustomTexs
     return sDynosCustomTexs;
 }
 
-static bool sDynosDumpTextureCache = false;
+// Texture node cache for faster lookup
+static std::unordered_map<void *, DataNode<TexData> *> sDynosTextureNodeCache;
 
 //
 // Conversion
@@ -219,6 +222,39 @@ u8 *DynOS_Tex_ConvertToRGBA32(const u8 *aData, u64 aLength, s32 aFormat, s32 aSi
 // Upload
 //
 
+static bool DynOS_Tex_Validate(const DataNode<TexData> *aNode) {
+    if (!aNode || !aNode->mData || aNode->mData->mInvalidated) {
+        return false;
+    }
+
+    // Check dimensions
+    if (aNode->mData->mRawWidth < DYNOS_TEX_MIN_WIDTH_HEIGHT || aNode->mData->mRawWidth > DYNOS_TEX_MAX_WIDTH_HEIGHT) {
+        LOG_ERROR("Texture '%s': Invalid width: %d (should be between %u and %u)", aNode->mName.begin(), aNode->mData->mRawWidth, DYNOS_TEX_MIN_WIDTH_HEIGHT, DYNOS_TEX_MAX_WIDTH_HEIGHT);
+        aNode->mData->mInvalidated = true;
+        return false;
+    }
+    if (aNode->mData->mRawHeight < DYNOS_TEX_MIN_WIDTH_HEIGHT || aNode->mData->mRawHeight > DYNOS_TEX_MAX_WIDTH_HEIGHT) {
+        LOG_ERROR("Texture '%s': Invalid height: %d (should be between %u and %u)", aNode->mName.begin(), aNode->mData->mRawHeight, DYNOS_TEX_MIN_WIDTH_HEIGHT, DYNOS_TEX_MAX_WIDTH_HEIGHT);
+        aNode->mData->mInvalidated = true;
+        return false;
+    }
+
+    // Check texture data
+    if (aNode->mData->mRawData.begin() == NULL) {
+        LOG_ERROR("Texture '%s': NULL buffer", aNode->mName.begin());
+        aNode->mData->mInvalidated = true;
+        return false;
+    }
+    u64 textureSize = (u64) aNode->mData->mRawWidth * (u64) aNode->mData->mRawHeight * sizeof(u32);
+    if ((u64) aNode->mData->mRawData.Count() != textureSize) {
+        LOG_ERROR("Texture '%s': Invalid size: %u, should be %llu", aNode->mName.begin(), aNode->mData->mRawData.Count(), textureSize);
+        aNode->mData->mInvalidated = true;
+        return false;
+    }
+
+    return true;
+}
+
 typedef struct GfxRenderingAPI GRAPI;
 static void DynOS_Tex_Upload(DataNode<TexData> *aNode, GRAPI *aGfxRApi, s32 aTile, s32 aTexId) {
     aGfxRApi->select_texture(aTile, aTexId);
@@ -281,6 +317,7 @@ void DynOS_Tex_Valid(GfxData* aGfxData) {
     for (auto &_Texture : aGfxData->mTextures) {
         DynosValidTextures().insert(_Texture);
     }
+    sDynosTextureNodeCache.clear();
 }
 
 void DynOS_Tex_Invalid(GfxData* aGfxData) {
@@ -297,6 +334,7 @@ void DynOS_Tex_Update() {
         DynosValidTextures().erase(_Texture);
     }
     schedule.clear();
+    sDynosTextureNodeCache.clear();
 }
 
 //
@@ -305,41 +343,65 @@ void DynOS_Tex_Update() {
 
 static DataNode<TexData> *DynOS_Tex_RetrieveNode(void *aPtr) {
     {
-        auto _LuaOverrideTexture = DynosOverrideLuaTextures()[(const Texture*)aPtr];
-        if (_LuaOverrideTexture && _LuaOverrideTexture->node) {
-            return _LuaOverrideTexture->node;
+        auto &_LuaOverrideTextures = DynosOverrideLuaTextures();
+        auto _LuaOverrideIt = _LuaOverrideTextures.find((const Texture*)aPtr);
+        if (_LuaOverrideIt != _LuaOverrideTextures.end() && _LuaOverrideIt->second && _LuaOverrideIt->second->node) {
+            return _LuaOverrideIt->second->node;
         }
-        auto _LuaOverrideTexData = DynosOverrideLuaTexData()[(DataNode<TexData>*)aPtr];
-        if (_LuaOverrideTexData && _LuaOverrideTexData->node) {
-            return _LuaOverrideTexData->node;
+        auto &_LuaOverrideTexData = DynosOverrideLuaTexData();
+        auto _LuaOverrideDataIt = _LuaOverrideTexData.find((DataNode<TexData>*)aPtr);
+        if (_LuaOverrideDataIt != _LuaOverrideTexData.end() && _LuaOverrideDataIt->second && _LuaOverrideDataIt->second->node) {
+            return _LuaOverrideDataIt->second->node;
         }
     }
 
-    auto _Override = DynosOverrideTextures()[(const Texture*)aPtr];
-    if (_Override && _Override->node) {
-        return _Override->node;
+    auto &_Overrides = DynosOverrideTextures();
+    auto _OverrideIt = _Overrides.find((const Texture*)aPtr);
+    if (_OverrideIt != _Overrides.end() && _OverrideIt->second && _OverrideIt->second->node) {
+        return _OverrideIt->second->node;
+    }
+
+    // Check cache for faster lookup
+    auto _CachedNodeIt = sDynosTextureNodeCache.find(aPtr);
+    if (_CachedNodeIt != sDynosTextureNodeCache.end()) {
+        return _CachedNodeIt->second;
     }
 
     auto& _ValidTextures = DynosValidTextures();
     if (_ValidTextures.find((DataNode<TexData>*)aPtr) != _ValidTextures.end()) {
+        sDynosTextureNodeCache[aPtr] = (DataNode<TexData>*)aPtr;
         return (DataNode<TexData>*)aPtr;
+    }
+
+    // DynOS_Tex_GetFromData passes aPtr as `const Texture *`, the check above isn't going to find it
+    auto _TexNodeIt = std::find_if(
+        _ValidTextures.begin(), _ValidTextures.end(),
+        [aPtr](DataNode<TexData> *aTexNode) {
+            return aTexNode->mData && aTexNode->mData->mRawData.begin() == (Texture *) aPtr;
+        }
+    );
+    if (_TexNodeIt != _ValidTextures.end()) {
+        sDynosTextureNodeCache[aPtr] = *_TexNodeIt;
+        return *_TexNodeIt;
     }
 
     auto& _DynosCustomTexs = DynosCustomTexs();
     for (auto &_DynosCustomTex : _DynosCustomTexs) {
-        auto& _Node = _DynosCustomTex.second;
+        auto &_Node = _DynosCustomTex.second;
         if (aPtr == (void *) _Node->mData->mRawData.begin()) {
+            sDynosTextureNodeCache[aPtr] = _Node;
             return _Node;
         }
     }
 
+    sDynosTextureNodeCache[aPtr] = NULL;
     return NULL;
 }
 
 static bool DynOS_Tex_Import_Typed(THN **aOutput, void *aPtr, s32 aTile, GRAPI *aGfxRApi, THN **aHashMap, THN *aPool, u32 *aPoolPos, u32 aPoolSize) {
     DataNode<TexData> *_Node = DynOS_Tex_RetrieveNode(aPtr);
     if (_Node) {
-        if (!DynOS_Tex_Cache(aOutput, _Node, aTile, aGfxRApi, aHashMap, aPool, aPoolPos, aPoolSize)) {
+        if (DynOS_Tex_Validate(_Node) && !DynOS_Tex_Cache(aOutput, _Node, aTile, aGfxRApi, aHashMap, aPool, aPoolPos, aPoolSize)) {
             DynOS_Tex_Upload(_Node, aGfxRApi, aTile, (*aOutput)->texture_id);
         }
         return true;
@@ -396,6 +458,7 @@ void DynOS_Tex_Activate(DataNode<TexData>* aNode, bool aCustomTexture) {
 
     // Add to valid
     DynosValidTextures().insert(aNode);
+    sDynosTextureNodeCache.clear();
 }
 
 void DynOS_Tex_Deactivate(DataNode<TexData>* aNode) {
@@ -416,15 +479,16 @@ void DynOS_Tex_Deactivate(DataNode<TexData>* aNode) {
     const Texture* _BuiltinTex = DynOS_Builtin_Tex_GetFromName(aNode->mName.begin());
     auto& _DynosOverrideTextures = DynosOverrideTextures();
     if (_BuiltinTex) {
-        auto _Override = _DynosOverrideTextures[_BuiltinTex];
-        if (_Override && _Override->node == aNode) {
-            _DynosOverrideTextures.erase(_BuiltinTex);
+        auto _OverrideIt = _DynosOverrideTextures.find(_BuiltinTex);
+        if (_OverrideIt != _DynosOverrideTextures.end() && _OverrideIt->second && _OverrideIt->second->node == aNode) {
+            _DynosOverrideTextures.erase(_OverrideIt);
         }
     }
 
     // Remove from valid
     auto& _Schedule = DynosScheduledInvalidTextures();
     _Schedule.push_back(aNode);
+    sDynosTextureNodeCache.clear();
 }
 
 bool DynOS_Tex_AddCustom(const SysPath &aFilename, const char *aTexName) {
@@ -469,7 +533,7 @@ bool DynOS_Tex_Get(const char* aTexName, struct TextureInfo* aOutTexInfo) {
                 u8 *_RawData = stbi_load_from_memory(_Data->mPngData.begin(), _Data->mPngData.Count(), &_Data->mRawWidth, &_Data->mRawHeight, NULL, 4);
                 // texture data is corrupted
                 if (_RawData == NULL) {
-                    PrintError("Attempted to load corrupted tex file: %s", aTexName);
+                    PrintError("  ERROR! Attempted to load corrupted tex file: %s", aTexName);
                     return false;
                 }
                 _Data->mRawFormat = G_IM_FMT_RGBA;
@@ -589,15 +653,15 @@ void DynOS_Tex_Override_Reset(const char* aTexName) {
 
     if (_BuiltinTexture) {
         auto& _DynosOverrideLuaTextures = DynosOverrideLuaTextures();
-        auto _Override = _DynosOverrideLuaTextures[_BuiltinTexture];
-        if (_Override) {
-            _DynosOverrideLuaTextures.erase(_BuiltinTexture);
+        auto _OverrideIt = _DynosOverrideLuaTextures.find(_BuiltinTexture);
+        if (_OverrideIt != _DynosOverrideLuaTextures.end()) {
+            _DynosOverrideLuaTextures.erase(_OverrideIt);
         }
     } else {
         auto& _DynosOverrideLuaTexData = DynosOverrideLuaTexData();
-        auto _Override = _DynosOverrideLuaTexData[_BuiltinTexData];
-        if (_Override) {
-            _DynosOverrideLuaTexData.erase(_BuiltinTexData);
+        auto _OverrideIt = _DynosOverrideLuaTexData.find(_BuiltinTexData);
+        if (_OverrideIt != _DynosOverrideLuaTexData.end()) {
+            _DynosOverrideLuaTexData.erase(_OverrideIt);
         }
     }
 }

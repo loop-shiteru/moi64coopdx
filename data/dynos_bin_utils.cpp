@@ -211,76 +211,58 @@ s64 DynOS_Misc_ParseInteger(const String& _Arg, bool* found) {
 void DynOS_Gfx_Free(GfxData* aGfxData) {
     if (aGfxData) {
         for (auto& _Node : aGfxData->mLights) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mLight0s) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mLightTs) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mAmbientTs) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mTextures) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mTextureLists) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mVertices) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mDisplayLists) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mGeoLayouts) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mAnimations) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mCollisions) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mBehaviorScripts) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mLevelScripts) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mMacroObjects) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mTrajectories) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mMovtexs) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mMovtexQCs) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         for (auto& _Node : aGfxData->mRooms) {
-            Delete(_Node->mData);
-            Delete(_Node);
+            DeleteNode(_Node);
         }
         Delete(aGfxData);
     }
@@ -316,6 +298,7 @@ u32 DynOS_Lua_RememberVariable(GfxData* aGfxData, void* aPtr, const String& toke
 static char* sRdString = NULL;
 static bool sRdError = false;
 static RDConstantFunc sRdConstantFunc = NULL;
+static RDFunctionFunc sRdFunctionFunc = NULL;
 
 static s64 ParseExpression();
 
@@ -443,6 +426,33 @@ static s64 ParseFactor() {
                 return constantValue;
             }
         }
+
+        // check for functions
+        if (sRdFunctionFunc != NULL) {
+            sRdString = cTmp;
+            if (ParseOperator("(")) {
+                Array<s64> args;
+                if (!ParseOperator(")")) {
+                    do {
+                        args.Add(ParseExpression());
+                        if (sRdError) {
+                            return 0;
+                        }
+                    } while (ParseOperator(","));
+
+                    if (!ParseOperator(")")) {
+                        sRdError = true;
+                        return 0;
+                    }
+                }
+
+                bool functionFound = false;
+                s64 functionValue = sRdFunctionFunc(identifier, args, &functionFound);
+                if (functionFound) {
+                    return functionValue;
+                }
+            }
+        }
     }
 
     sRdError = true;
@@ -533,15 +543,17 @@ static s64 ParseExpression() {
     return ParseBitOrExpression();
 }
 
-s64 DynOS_RecursiveDescent_Parse(const char* expr, bool* success, RDConstantFunc func) {
+s64 DynOS_RecursiveDescent_Parse(const char* expr, bool* success, RDConstantFunc func, RDFunctionFunc funcFunc) {
     sRdString = (char*)expr;
     sRdError = false;
     sRdConstantFunc = func;
+    sRdFunctionFunc = funcFunc;
     s64 value = ParseExpression();
     if (strlen(sRdString) > 0) {
         sRdError = true;
     }
     sRdString = NULL;
+    sRdFunctionFunc = NULL;
     *success = !sRdError;
     return value;
 }
