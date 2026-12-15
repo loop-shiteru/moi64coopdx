@@ -30,6 +30,7 @@
 #include "pc/djui/djui_gfx.h"
 #include "pc/djui/djui_hud_utils.h"
 #include "pc/gfx/gfx_pc.h"
+#include "pc/gfx/gfx_window_manager.h"
 #include "pc/lua/smlua.h"
 #include "pc/lua/smlua_hooks.h"
 #include "pc/mods/mod.h"
@@ -955,7 +956,7 @@ static f32 browser_get_effective_volume(const struct BrowserInstance *browser) {
 
     f32 sfxVolume = ((f32) configSfxVolume / 127.0f) * ((f32) gLuaVolumeSfx / 127.0f);
     f32 effectiveVolume = clamp(browser->volume, 0.0f, 1.0f) * clamp(gMasterVolume, 0.0f, 1.0f) * clamp(sfxVolume, 0.0f, 1.0f);
-    if (configMuteFocusLoss && gWindowApi != NULL && gWindowApi->has_focus != NULL && !gWindowApi->has_focus()) {
+    if (configMuteFocusLoss && !gfx_wm_has_focus()) {
         effectiveVolume = 0.0f;
     }
 
