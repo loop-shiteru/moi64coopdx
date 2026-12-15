@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "include/base/cef_compiler_specific.h"
 #include "include/cef_app.h"
 #include "include/cef_parser.h"
 #include "include/cef_process_message.h"
@@ -900,7 +901,7 @@ private:
     std::unordered_map<int, int> browserRefCounts_;
 };
 
-int run_subprocess(const CefMainArgs& mainArgs, void* sandbox_info) {
+NO_STACK_PROTECTOR int run_subprocess(const CefMainArgs& mainArgs, void* sandbox_info) {
     CefRefPtr<BrowserSubprocessApp> app = new BrowserSubprocessApp();
     return CefExecuteProcess(mainArgs, app, sandbox_info);
 }
@@ -931,7 +932,7 @@ extern "C" CEF_BOOTSTRAP_EXPORT int RunConsoleMain(int argc,
     return run_subprocess(mainArgs, sandbox_info);
 }
 #else
-int main(int argc, char* argv[]) {
+NO_STACK_PROTECTOR int main(int argc, char* argv[]) {
     std::signal(SIGPIPE, SIG_IGN);
     CefMainArgs mainArgs(argc, argv);
     return run_subprocess(mainArgs, nullptr);

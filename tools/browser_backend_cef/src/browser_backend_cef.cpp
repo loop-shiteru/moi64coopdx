@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "include/base/cef_compiler_specific.h"
 #include "include/cef_audio_handler.h"
 #include "include/cef_app.h"
 #include "include/cef_browser.h"
@@ -1781,7 +1782,7 @@ struct BrowserHandle {
     CefRefPtr<BrowserSession> session;
 };
 
-int32_t backend_init(const BrowserBackendApiCallbacks* callbacks) {
+NO_STACK_PROTECTOR int32_t backend_init(const BrowserBackendApiCallbacks* callbacks) {
     if (gState.initialized) {
         return 1;
     }
