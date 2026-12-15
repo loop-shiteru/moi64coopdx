@@ -1,5 +1,7 @@
 #if defined(_WIN32)
 #include <windows.h>
+#else
+#include <csignal>
 #endif
 
 #include <cctype>
@@ -686,8 +688,16 @@ public:
     void OnBeforeCommandLineProcessing(const CefString& process_type,
                                        CefRefPtr<CefCommandLine> command_line) override {
         static_cast<void>(process_type);
-        if (command_line != nullptr && !command_line->HasSwitch("autoplay-policy")) {
-            command_line->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        if (command_line != nullptr) {
+#if defined(__linux__)
+            command_line->RemoveSwitch("enable-crash-reporter");
+            if (!command_line->HasSwitch("disable-crash-reporter")) {
+                command_line->AppendSwitch("disable-crash-reporter");
+            }
+#endif
+            if (!command_line->HasSwitch("autoplay-policy")) {
+                command_line->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+            }
         }
     }
 
@@ -922,6 +932,7 @@ extern "C" CEF_BOOTSTRAP_EXPORT int RunConsoleMain(int argc,
 }
 #else
 int main(int argc, char* argv[]) {
+    std::signal(SIGPIPE, SIG_IGN);
     CefMainArgs mainArgs(argc, argv);
     return run_subprocess(mainArgs, nullptr);
 }

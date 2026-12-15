@@ -16,12 +16,14 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -80,6 +82,41 @@ struct BrowserBridgeState {
 
 BrowserBridgeState gState;
 std::filesystem::path gInitTracePath;
+std::mutex gBrowserIdMapMutex;
+std::unordered_map<int, int32_t> gCefToManagerBrowserId;
+#if defined(__linux__)
+XErrorHandler gPreviousX11ErrorHandler = nullptr;
+#endif
+
+void register_browser_id_mapping(int cefBrowserId, int32_t managerBrowserId) {
+    if (cefBrowserId <= 0 || managerBrowserId <= 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(gBrowserIdMapMutex);
+    gCefToManagerBrowserId[cefBrowserId] = managerBrowserId;
+}
+
+void unregister_browser_id_mapping(int cefBrowserId) {
+    if (cefBrowserId <= 0) {
+        return;
+    }
+    std::lock_guard<std::mutex> lock(gBrowserIdMapMutex);
+    gCefToManagerBrowserId.erase(cefBrowserId);
+}
+
+int32_t lookup_manager_browser_id(int cefBrowserId) {
+    if (cefBrowserId <= 0) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(gBrowserIdMapMutex);
+    auto it = gCefToManagerBrowserId.find(cefBrowserId);
+    return it != gCefToManagerBrowserId.end() ? it->second : cefBrowserId;
+}
+
+void clear_browser_id_mappings() {
+    std::lock_guard<std::mutex> lock(gBrowserIdMapMutex);
+    gCefToManagerBrowserId.clear();
+}
 
 constexpr char kBrowserCacheRootDirName[] = "browser_cache";
 constexpr char kBrowserCacheInstancePrefix[] = "instance-";
@@ -470,9 +507,16 @@ int browser_x11_error_handler(Display* display, XErrorEvent* event) {
     return 0;
 }
 
-int browser_x11_io_error_handler(Display* display) {
-    static_cast<void>(display);
-    return 0;
+const char* select_linux_ozone_platform() {
+    const char* display = std::getenv("DISPLAY");
+    if (display != nullptr && display[0] != '\0') {
+        return "x11";
+    }
+    const char* waylandDisplay = std::getenv("WAYLAND_DISPLAY");
+    if (waylandDisplay != nullptr && waylandDisplay[0] != '\0') {
+        return "wayland";
+    }
+    return "headless";
 }
 
 bool capture_main_args(std::vector<std::string>& storage, std::vector<char*>& argv) {
@@ -745,7 +789,7 @@ public:
         static_cast<void>(scheme_name);
 
         std::filesystem::path resolvedPath;
-        int32_t browserId = browser != nullptr ? browser->GetIdentifier() : 0;
+        int32_t browserId = browser != nullptr ? lookup_manager_browser_id(browser->GetIdentifier()) : 0;
         if (!resolve_url_to_path(browserId, cef_to_utf8(request->GetURL()), resolvedPath)) {
             return nullptr;
         }
@@ -784,11 +828,31 @@ public:
             if (!command_line->HasSwitch("disable-crash-reporter")) {
                 command_line->AppendSwitch("disable-crash-reporter");
             }
-            
+
             if (!command_line->HasSwitch("disable-vulkan")) {
                 command_line->AppendSwitch("disable-vulkan");
             }
-            
+
+            if (!command_line->HasSwitch("disable-gpu")) {
+                command_line->AppendSwitch("disable-gpu");
+            }
+
+            if (!command_line->HasSwitch("disable-gpu-compositing")) {
+                command_line->AppendSwitch("disable-gpu-compositing");
+            }
+
+            if (!command_line->HasSwitch("disable-gpu-sandbox")) {
+                command_line->AppendSwitch("disable-gpu-sandbox");
+            }
+
+            if (!command_line->HasSwitch("disable-dev-shm-usage")) {
+                command_line->AppendSwitch("disable-dev-shm-usage");
+            }
+
+            if (!command_line->HasSwitch("ozone-platform") && !command_line->HasSwitch("ozone-platform-hint")) {
+                command_line->AppendSwitchWithValue("ozone-platform", select_linux_ozone_platform());
+            }
+
             if (!command_line->HasSwitch("disable-features")) {
                 command_line->AppendSwitchWithValue("disable-features", "OptimizationGuideOnDeviceModel");
             } else {
@@ -858,6 +922,9 @@ public:
 
     void AttachBrowser(CefRefPtr<CefBrowser> browser) {
         browser_ = browser;
+        if (browser_ != nullptr) {
+            register_browser_id_mapping(browser_->GetIdentifier(), browserId_);
+        }
         AttachToAudioMixer();
         ApplyAudioState();
         if (browser_ != nullptr && browser_->GetHost() != nullptr) {
@@ -1316,7 +1383,10 @@ public:
     void OnBeforeClose(CefRefPtr<CefBrowser> browser) override {
         CEF_REQUIRE_UI_THREAD();
         DetachFromAudioMixer();
-        if (browser_ != nullptr && browser_->GetIdentifier() == browser->GetIdentifier()) {
+        if (browser != nullptr) {
+            unregister_browser_id_mapping(browser->GetIdentifier());
+        }
+        if (browser_ != nullptr && browser != nullptr && browser_->GetIdentifier() == browser->GetIdentifier()) {
             browser_ = nullptr;
         }
         surface_.pixels = nullptr;
@@ -1509,7 +1579,7 @@ private:
     }
 
     void WriteAudioPacketLocked(const float** data, int channels, int frames) {
-        if (data == nullptr || channels <= 0 || frames <= 0) {
+        if (data == nullptr || data[0] == nullptr || channels <= 0 || frames <= 0) {
             return;
         }
 
@@ -1746,8 +1816,9 @@ int32_t backend_init(const BrowserBackendApiCallbacks* callbacks) {
 
     CefMainArgs mainArgs(GetModuleHandleW(nullptr));
 #else
-    XSetErrorHandler(browser_x11_error_handler);
-    XSetIOErrorHandler(browser_x11_io_error_handler);
+    std::signal(SIGPIPE, SIG_IGN);
+    XInitThreads();
+    gPreviousX11ErrorHandler = XSetErrorHandler(browser_x11_error_handler);
     capture_main_args(gState.mainArgStorage, gState.mainArgv);
 
     CefMainArgs mainArgs(
@@ -1827,6 +1898,7 @@ void backend_shutdown(void) {
     BrowserAudioMixer::Instance().Shutdown();
 
     std::memset(&gState.callbacks, 0, sizeof(gState.callbacks));
+    clear_browser_id_mappings();
     gState.app = nullptr;
     gState.initialized = false;
     gState.cefInitialized = false;
@@ -1836,6 +1908,10 @@ void backend_shutdown(void) {
 #if defined(__linux__)
     gState.mainArgStorage.clear();
     gState.mainArgv.clear();
+    if (gPreviousX11ErrorHandler != nullptr) {
+        XSetErrorHandler(gPreviousX11ErrorHandler);
+        gPreviousX11ErrorHandler = nullptr;
+    }
 #endif
 #if defined(_WIN32)
     if (gState.comInitialized) {

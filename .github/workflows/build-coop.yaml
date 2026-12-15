@@ -136,7 +136,10 @@ jobs:
               if: ${{ matrix.platform.browser == 'linux' }}
               shell: bash
               run: |
-                cmake -S tools/browser_backend_cef -B build/browser_backend_cef -G Ninja -DCMAKE_BUILD_TYPE=Release
+                cmake -S tools/browser_backend_cef -B build/browser_backend_cef -G Ninja \
+                  -DCMAKE_BUILD_TYPE=Release \
+                  -DCMAKE_C_COMPILER=gcc-15 \
+                  -DCMAKE_CXX_COMPILER=g++-15
                 cmake --build build/browser_backend_cef
 
             - name: Download staged CEF SDK (Windows)

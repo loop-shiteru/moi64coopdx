@@ -1,4 +1,5 @@
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <ctype.h>
 #include <stdio.h>
@@ -39,6 +40,7 @@
 #include "sm64.h"
 
 #define BROWSER_MAX_INSTANCES 64
+#define BROWSER_MAX_DEFERRED_FREES (BROWSER_MAX_INSTANCES * 4)
 #define BROWSER_MAX_ATTACHMENTS 128
 #define BROWSER_MAX_JS_CALLBACKS 32
 #define BROWSER_MAX_FUNCTION_BINDINGS 64
@@ -125,6 +127,13 @@ struct BrowserInstance {
     struct BrowserFunctionBinding functionBindings[BROWSER_MAX_FUNCTION_BINDINGS];
 };
 
+struct BrowserModRootEntry {
+    bool inUse;
+    s32 id;
+    char basePath[SYS_MAX_PATH];
+    char relativePath[SYS_MAX_PATH];
+};
+
 static bool sBrowserManagerInited = false;
 static bool sBrowserDnsInited = false;
 static s32 sNextBrowserId = 1;
@@ -133,6 +142,10 @@ static s32 sNextFunctionBindingId = 1;
 static struct BrowserInstance sBrowsers[BROWSER_MAX_INSTANCES] = { 0 };
 static struct BrowserAttachment sAttachments[BROWSER_MAX_ATTACHMENTS] = { 0 };
 static struct BrowserQueuedEvent sQueuedEvents[BROWSER_MAX_EVENTS] = { 0 };
+static pthread_mutex_t sBrowserModRootMutex = PTHREAD_MUTEX_INITIALIZER;
+static struct BrowserModRootEntry sBrowserModRoots[BROWSER_MAX_INSTANCES] = { 0 };
+static void *sDeferredFreePixels[BROWSER_MAX_DEFERRED_FREES] = { 0 };
+static u32 sDeferredFreePixelCount = 0;
 
 static bool browser_validate_url(const struct BrowserInstance *browser, const char *url, char *errorMessage, size_t errorMessageSize);
 
@@ -160,8 +173,52 @@ static bool browser_path_within_root(const char *path, const char *root) {
     return path[rootLen] == '\0' || path[rootLen] == '/' || path[rootLen] == '\\';
 }
 
-static bool browser_resolve_mod_url_to_path(const struct BrowserInstance *browser, const char *url, char *path, size_t pathCapacity) {
-    if (browser == NULL || browser->ownerMod == NULL || !browser->ownerMod->isDirectory
+static void browser_mod_root_register(s32 id, const struct Mod *ownerMod) {
+    if (id == BROWSER_ID_NONE || ownerMod == NULL || !ownerMod->isDirectory) {
+        return;
+    }
+
+    pthread_mutex_lock(&sBrowserModRootMutex);
+    struct BrowserModRootEntry *slot = NULL;
+    for (u32 i = 0; i < BROWSER_MAX_INSTANCES; i++) {
+        if (sBrowserModRoots[i].inUse && sBrowserModRoots[i].id == id) {
+            slot = &sBrowserModRoots[i];
+            break;
+        }
+        if (slot == NULL && !sBrowserModRoots[i].inUse) {
+            slot = &sBrowserModRoots[i];
+        }
+    }
+    if (slot != NULL) {
+        memset(slot, 0, sizeof(*slot));
+        slot->inUse = true;
+        slot->id = id;
+        browser_copy_string(slot->basePath, sizeof(slot->basePath), ownerMod->basePath);
+        browser_copy_string(slot->relativePath, sizeof(slot->relativePath), ownerMod->relativePath);
+    }
+    pthread_mutex_unlock(&sBrowserModRootMutex);
+}
+
+static void browser_mod_root_unregister(s32 id) {
+    if (id == BROWSER_ID_NONE) { return; }
+
+    pthread_mutex_lock(&sBrowserModRootMutex);
+    for (u32 i = 0; i < BROWSER_MAX_INSTANCES; i++) {
+        if (sBrowserModRoots[i].inUse && sBrowserModRoots[i].id == id) {
+            memset(&sBrowserModRoots[i], 0, sizeof(sBrowserModRoots[i]));
+        }
+    }
+    pthread_mutex_unlock(&sBrowserModRootMutex);
+}
+
+static void browser_mod_root_clear_all(void) {
+    pthread_mutex_lock(&sBrowserModRootMutex);
+    memset(sBrowserModRoots, 0, sizeof(sBrowserModRoots));
+    pthread_mutex_unlock(&sBrowserModRootMutex);
+}
+
+static bool browser_resolve_mod_url_with_roots(const char *ownerBasePath, const char *ownerRelativePath, const char *url, char *path, size_t pathCapacity) {
+    if (ownerBasePath == NULL || ownerBasePath[0] == '\0' || ownerRelativePath == NULL
         || url == NULL || strncmp(url, "mod://", 6) != 0) {
         return false;
     }
@@ -175,8 +232,8 @@ static bool browser_resolve_mod_url_to_path(const struct BrowserInstance *browse
         browser_copy_string(relativePath, sizeof(relativePath), modPath + 1);
     } else {
         const char *slash = strchr(modPath, '/');
-        size_t ownerModPathLen = strlen(browser->ownerMod->relativePath);
-        if (strncmp(modPath, browser->ownerMod->relativePath, ownerModPathLen) == 0) {
+        size_t ownerModPathLen = strlen(ownerRelativePath);
+        if (strncmp(modPath, ownerRelativePath, ownerModPathLen) == 0) {
             if (modPath[ownerModPathLen] == '\0') {
                 relativePath[0] = '\0';
             } else if (modPath[ownerModPathLen] == '/') {
@@ -193,7 +250,7 @@ static bool browser_resolve_mod_url_to_path(const struct BrowserInstance *browse
         }
     }
 
-    browser_copy_string(modBasePath, sizeof(modBasePath), browser->ownerMod->basePath);
+    browser_copy_string(modBasePath, sizeof(modBasePath), ownerBasePath);
     normalize_path(modBasePath);
     normalize_path(relativePath);
 
@@ -213,6 +270,32 @@ static bool browser_resolve_mod_url_to_path(const struct BrowserInstance *browse
     }
 
     return true;
+}
+
+static bool browser_resolve_mod_url_to_path(const struct BrowserInstance *browser, const char *url, char *path, size_t pathCapacity) {
+    if (browser == NULL || browser->ownerMod == NULL || !browser->ownerMod->isDirectory) {
+        return false;
+    }
+
+    return browser_resolve_mod_url_with_roots(browser->ownerMod->basePath, browser->ownerMod->relativePath, url, path, pathCapacity);
+}
+
+static void browser_defer_free_pixels(Texture *pixels) {
+    if (pixels == NULL) { return; }
+    gfx_dynamic_texture_forget(pixels);
+    if (sDeferredFreePixelCount < BROWSER_MAX_DEFERRED_FREES) {
+        sDeferredFreePixels[sDeferredFreePixelCount++] = (void *) pixels;
+    } else {
+        free((void *) pixels);
+    }
+}
+
+void browser_manager_flush_deferred_frees(void) {
+    for (u32 i = 0; i < sDeferredFreePixelCount; i++) {
+        free(sDeferredFreePixels[i]);
+        sDeferredFreePixels[i] = NULL;
+    }
+    sDeferredFreePixelCount = 0;
 }
 
 static void browser_set_event_text(char *buffer, size_t bufferSize, char **heapText, const char *text) {
@@ -1015,8 +1098,7 @@ static bool browser_surface_resize(struct BrowserInstance *browser, u32 width, u
     }
 
     if (browser->surface.pixels != NULL) {
-        gfx_dynamic_texture_forget(browser->surface.pixels);
-        free((void *) browser->surface.pixels);
+        browser_defer_free_pixels(browser->surface.pixels);
     }
 
     browser->width = width;
@@ -1082,13 +1164,13 @@ static void browser_destroy_internal(struct BrowserInstance *browser) {
         browser->backend = NULL;
     }
 
+    browser_mod_root_unregister(browser->id);
     browser_clear_pending_js_callbacks(browser);
     browser_clear_function_bindings(browser);
     browser_clear_callbacks(browser);
 
     if (browser->surface.pixels != NULL) {
-        gfx_dynamic_texture_forget(browser->surface.pixels);
-        free((void *) browser->surface.pixels);
+        browser_defer_free_pixels(browser->surface.pixels);
     }
 
     memset(browser, 0, sizeof(*browser));
@@ -1741,12 +1823,26 @@ void browser_manager_backend_notify_js_result(s32 browserId, s32 requestId, bool
 }
 
 bool browser_manager_backend_resolve_url_to_path(s32 browserId, const char *url, char *path, size_t pathCapacity) {
-    struct BrowserInstance *browser = browser_find(browserId);
-    if (browser == NULL) {
+    char basePath[SYS_MAX_PATH] = { 0 };
+    char relativePath[SYS_MAX_PATH] = { 0 };
+    bool found = false;
+
+    pthread_mutex_lock(&sBrowserModRootMutex);
+    for (u32 i = 0; i < BROWSER_MAX_INSTANCES; i++) {
+        if (sBrowserModRoots[i].inUse && sBrowserModRoots[i].id == browserId) {
+            browser_copy_string(basePath, sizeof(basePath), sBrowserModRoots[i].basePath);
+            browser_copy_string(relativePath, sizeof(relativePath), sBrowserModRoots[i].relativePath);
+            found = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&sBrowserModRootMutex);
+
+    if (!found) {
         return false;
     }
 
-    return browser_resolve_mod_url_to_path(browser, url, path, pathCapacity);
+    return browser_resolve_mod_url_with_roots(basePath, relativePath, url, path, pathCapacity);
 }
 
 bool browser_manager_backend_should_load_url(s32 browserId, const char *url) {
@@ -1769,6 +1865,8 @@ void browser_manager_init(void) {
     memset(sBrowsers, 0, sizeof(sBrowsers));
     memset(sAttachments, 0, sizeof(sAttachments));
     memset(sQueuedEvents, 0, sizeof(sQueuedEvents));
+    browser_mod_root_clear_all();
+    sDeferredFreePixelCount = 0;
     sNextBrowserId = 1;
     sNextJsRequestId = 1;
     sNextFunctionBindingId = 1;
@@ -1809,6 +1907,8 @@ void browser_manager_shutdown(void) {
     if (!sBrowserManagerInited) { return; }
     browser_manager_destroy_all();
     browser_backend_shutdown();
+    browser_manager_flush_deferred_frees();
+    browser_mod_root_clear_all();
     browser_dns_shutdown();
     memset(sQueuedEvents, 0, sizeof(sQueuedEvents));
     memset(sAttachments, 0, sizeof(sAttachments));
@@ -1859,6 +1959,7 @@ s32 browser_manager_create(u32 width, u32 height, const struct BrowserCreateOpti
             .transparent = browser->transparent,
             .audio = browser->audio,
         };
+        browser_mod_root_register(browser->id, ownerMod);
         browser->backend = browser_backend_create(&browser->surface, &params);
         if (browser->backend == NULL) {
             browser_destroy_internal(browser);

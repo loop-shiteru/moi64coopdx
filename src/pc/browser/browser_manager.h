@@ -45,6 +45,7 @@ struct BrowserRenderWorldOptions {
 
 void browser_manager_init(void);
 void browser_manager_tick(void);
+void browser_manager_flush_deferred_frees(void);
 void browser_manager_on_lua_shutdown(void);
 void browser_manager_shutdown(void);
 

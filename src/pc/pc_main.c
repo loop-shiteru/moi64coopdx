@@ -69,6 +69,9 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#elif defined(__linux__)
+#include <dlfcn.h>
+#include <signal.h>
 #endif
 
 #include <SDL3/SDL.h>
@@ -400,11 +403,12 @@ void *audio_thread(UNUSED void *arg) {
 void produce_one_frame(void) {
     CTX_EXTENT(CTX_NETWORK, network_update);
 
+    browser_manager_tick();
+
     CTX_EXTENT(CTX_INTERP, patch_interpolations_before);
 
     CTX_EXTENT(CTX_GAME_LOOP, game_loop_one_iteration);
 
-    browser_manager_tick();
     CTX_EXTENT(CTX_SMLUA, smlua_update);
 
     // If we aren't threaded
@@ -413,6 +417,7 @@ void produce_one_frame(void) {
     }
 
     CTX_EXTENT(CTX_RENDER, produce_interpolation_frames_and_delay);
+    browser_manager_flush_deferred_frees();
 }
 
 // used for rendering 2D scenes fullscreen like the loading or crash screens
@@ -520,7 +525,31 @@ void* main_game_init(UNUSED void* dummy) {
     return NULL;
 }
 
+#if defined(__linux__)
+static void pc_linux_early_init(void) {
+    // Prevent broken IPC/audio/network pipes from silently terminating the process.
+    signal(SIGPIPE, SIG_IGN);
+
+    // Must be called before any Xlib calls (SDL3 or CEF) so X11 connections are thread-safe.
+    void *x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+    if (x11 == NULL) {
+        x11 = dlopen("libX11.so", RTLD_LAZY | RTLD_LOCAL);
+    }
+    if (x11 != NULL) {
+        int (*xInitThreads)(void) = NULL;
+        *(void **) (&xInitThreads) = dlsym(x11, "XInitThreads");
+        if (xInitThreads != NULL) {
+            xInitThreads();
+        }
+    }
+}
+#endif
+
 int main(int argc, char *argv[]) {
+#if defined(__linux__)
+    pc_linux_early_init();
+#endif
+
     // handle terminal arguments
     if (!parse_cli_opts(argc, argv)) { return 0; }
 
@@ -563,8 +592,6 @@ int main(int argc, char *argv[]) {
 
     legacy_folder_handler();
 
-    browser_manager_init();
-
     select_graphics_backend();
 
     // create the window almost straight away
@@ -574,6 +601,8 @@ int main(int argc, char *argv[]) {
             keyboard_on_text_input, keyboard_on_text_editing);
         gfx_wm_set_scroll_callback(mouse_on_scroll);
     }
+
+    browser_manager_init();
 
     // render the rom setup screen
     if (!main_rom_handler()) {

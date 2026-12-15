@@ -120,8 +120,14 @@ if (WIN32)
 else()
   find_package(Threads REQUIRED)
   find_package(X11 REQUIRED)
-  target_link_libraries(browser_backend_cef PRIVATE cef_binary libcef_dll_wrapper Threads::Threads X11::X11 dl)
-  set_target_properties(browser_backend_cef PROPERTIES PREFIX "")
+  target_link_libraries(browser_backend_cef PRIVATE cef_binary libcef_dll_wrapper Threads::Threads X11::X11 dl m)
+  target_link_options(browser_backend_cef PRIVATE -Wl,-Bsymbolic -Wl,--exclude-libs,ALL)
+  set_target_properties(browser_backend_cef PROPERTIES
+    PREFIX ""
+    C_VISIBILITY_PRESET hidden
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+  )
 endif()
 
 set_bridge_output_dirs(browser_backend_cef)

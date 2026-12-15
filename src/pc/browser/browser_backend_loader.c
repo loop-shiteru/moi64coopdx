@@ -129,7 +129,8 @@ static void browser_backend_unload_module(void) {
 #if defined(_WIN32)
         FreeLibrary(sBrowserBackendModule);
 #else
-        dlclose(sBrowserBackendModule);
+        // Do not dlclose() browser_backend_cef.so on Linux: libcef.so registers atexit/TLS
+        // state that crashes if unmapped before process exit.
 #endif
         sBrowserBackendModule = NULL;
     }

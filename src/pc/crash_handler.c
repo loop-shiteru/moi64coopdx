@@ -155,6 +155,10 @@ static ULONG CaptureStackWalkBackTrace(CONTEXT* ctx, DWORD FramesToSkip, DWORD F
 #include <execinfo.h>
 #include <ucontext.h>
 #include <dlfcn.h>
+#include <pthread.h>
+#include <unistd.h>
+
+static pthread_t sCrashHandlerMainThread;
 
 static struct {
     u32 code;
@@ -297,6 +301,21 @@ static void crash_handler_add_info_int(CrashHandlerText** pTextP, f32 x, f32 y, 
 static CRASH_HANDLER_TYPE crash_handler(EXCEPTION_POINTERS *ExceptionInfo) {
 #elif __linux__
 static void crash_handler(const int signalNum, siginfo_t *info, UNUSED ucontext_t *context) {
+    if (!pthread_equal(pthread_self(), sCrashHandlerMainThread)) {
+        static const char sBgCrashMsg[] = "Fatal signal on non-main thread; dumping backtrace:\n";
+        (void) write(STDERR_FILENO, sBgCrashMsg, sizeof(sBgCrashMsg) - 1);
+        void *bgTrace[BACK_TRACE_SIZE];
+        int bgTraceSize = backtrace(bgTrace, BACK_TRACE_SIZE);
+        if (bgTraceSize > 0) {
+            backtrace_symbols_fd(bgTrace, bgTraceSize, STDERR_FILENO);
+        }
+        sigset_t unblockSet;
+        sigemptyset(&unblockSet);
+        sigaddset(&unblockSet, signalNum);
+        sigprocmask(SIG_UNBLOCK, &unblockSet, NULL);
+        raise(signalNum);
+        _exit(128 + signalNum);
+    }
 #endif
     printf("Game crashed! preparing crash screen...\n");
     memset(sCrashHandlerText, 0, sizeof(sCrashHandlerText));
@@ -560,7 +579,14 @@ static void crash_handler(const int signalNum, siginfo_t *info, UNUSED ucontext_
         char **messages = backtrace_symbols(trace, traceSize);
         for (s32 i = 1, j = 0; i < traceSize && j < BACK_TRACE_SIZE; ++i) {
             s32 y = 80 + j++ * 8;
-            crash_handler_set_text( 8, y, 0xFF, 0xFF, 0x00, "0x%016llX", (u64) strtoul(strstr(messages[i], "[") + 1, NULL, 16));
+            u64 frameAddr = (u64) (uintptr_t) trace[i];
+            if (messages != NULL && messages[i] != NULL) {
+                const char *bracket = strstr(messages[i], "[");
+                if (bracket != NULL) {
+                    frameAddr = (u64) strtoul(bracket + 1, NULL, 16);
+                }
+            }
+            crash_handler_set_text( 8, y, 0xFF, 0xFF, 0x00, "0x%016llX", frameAddr);
             crash_handler_set_text(-1, y, 0xFF, 0xFF, 0xFF, "%s", ": ");
 
             // dladdr gives us function names if -rdynamic/-export-dynamic is set in compiler flags
@@ -670,10 +696,12 @@ AT_STARTUP static void init_crash_handler(void) {
 #elif __linux__
 
     // Linux
-    struct sigaction linuxCrashHandler;
-    linuxCrashHandler.sa_handler = (void*) &crash_handler;
+    sCrashHandlerMainThread = pthread_self();
+
+    struct sigaction linuxCrashHandler = { 0 };
+    linuxCrashHandler.sa_sigaction = (void (*)(int, siginfo_t *, void *)) &crash_handler;
     sigemptyset(&linuxCrashHandler.sa_mask);
-    linuxCrashHandler.sa_flags = SA_SIGINFO; // Get extra info about the crash
+    linuxCrashHandler.sa_flags = SA_SIGINFO | SA_RESETHAND; // Get extra info and avoid recursive handler faults
 
     sigaction(SIGBUS, &linuxCrashHandler, NULL);
     sigaction(SIGFPE, &linuxCrashHandler, NULL);
